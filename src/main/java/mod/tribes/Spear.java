@@ -9,7 +9,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResultHolder;
@@ -48,12 +47,11 @@ public class Spear extends Item {
         long now = p.level().getGameTime();
         if (lvl == 0 || p.isPassenger() || p.isFallFlying() || p.isInWater()
             || p.getFoodData().getFoodLevel() <= 6
-            || p.pick(p.blockInteractionRange(), 0, false).getType() == HitResult.Type.BLOCK // mining, not jabbing
-            || Math.abs(now - lunged.getOrDefault(p.getUUID(), -100L)) < 16) return;
+            || Math.abs(now - lunged.getOrDefault(p.getUUID(), -100L)) < 8) return;
         lunged.put(p.getUUID(), now);
         Vec3 look = p.getLookAngle();
         double power = 0.35 + 0.35 * lvl;
-        p.push(look.x * power, 0.05, look.z * power);
+        p.setDeltaMovement(look.x * power, 0.25, look.z * power); // small hop so the ground does not stop the dash
         p.hurtMarked = true;
         if (!p.isCreative()) p.causeFoodExhaustion(2f * lvl);
         stack.hurtAndBreak(1, p, EquipmentSlot.MAINHAND);
