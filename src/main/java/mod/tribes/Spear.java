@@ -2,11 +2,6 @@ package mod.tribes;
 
 import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
 import net.minecraft.core.Registry;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.EquipmentSlot;
-import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
@@ -88,29 +83,6 @@ public class Spear extends Item {
             ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.COMBAT).register(tab -> tab.accept(spear));
         }
     }
-
-    private static final Map<UUID, Long> nextLunge = new HashMap<>();
-
-    // Lunge: a jab throws you forward, costing hunger and durability
-    public static void lunge(ServerPlayer player) {
-        ItemStack stack = player.getMainHandItem();
-        if (!(stack.getItem() instanceof Spear) || player.isPassenger() || player.isInWater() || player.isFallFlying()) return;
-        if (!player.isCreative() && player.getFoodData().getFoodLevel() < 6) return;
-        var lunge = player.level().registryAccess().registryOrThrow(Registries.ENCHANTMENT).getHolderOrThrow(
-            ResourceKey.create(Registries.ENCHANTMENT, ResourceLocation.fromNamespaceAndPath("mobtribes", "lunge")));
-        int level = EnchantmentHelper.getItemEnchantmentLevel(lunge, stack);
-        long now = player.level().getGameTime();
-        if (level == 0 || now < nextLunge.getOrDefault(player.getUUID(), 0L)) return;
-        nextLunge.put(player.getUUID(), now + 20);
-        Vec3 look = player.getLookAngle().multiply(1, 0, 1).normalize().scale(0.5 + 0.4 * level);
-        player.push(look.x, 0.1, look.z);
-        player.hurtMarked = true;
-        player.causeFoodExhaustion(4f * level);
-        stack.hurtAndBreak(1, player, EquipmentSlot.MAINHAND);
-    }
-
-    @Override
-    public int getEnchantmentValue() { return 15; }
 
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
