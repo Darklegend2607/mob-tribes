@@ -6,16 +6,12 @@ import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.commands.Commands;
-import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.*;
-import net.minecraft.world.entity.ai.attributes.Attributes;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.storage.LevelResource;
 
 import java.io.IOException;
@@ -28,10 +24,14 @@ public class Tribes implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        Spear.register();
         ServerLifecycleEvents.SERVER_STARTED.register(Tribes::load);
-        ServerLifecycleEvents.SERVER_STOPPING.register(Tribes::save);
+        ServerLifecycleEvents.SERVER_STOPPING.register(s -> { save(s); War.ACTIVE.clear(); });
 
         ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> {
+            if (source.is(DamageTypeTags.IS_FALL) || source.is(DamageTypeTags.IS_DROWNING)
+                    || source.is(DamageTypes.IN_WALL) || source.is(DamageTypes.CRAMMING) || source.is(DamageTypes.LAVA))
+                entity.addTag("tribe_farm");
             remember(entity, source.getEntity(), 10);
             return true;
         });
@@ -39,6 +39,7 @@ public class Tribes implements ModInitializer {
 
         // Grudges slowly fade: 1 point per minute
         ServerTickEvents.END_SERVER_TICK.register(server -> {
+            if (server.getTickCount() % 20 == 0) server.getPlayerList().getPlayers().forEach(War::tick);
             if (server.getTickCount() % 1200 != 0) return;
             for (String key : grudges.stringPropertyNames()) {
                 int v = Integer.parseInt(grudges.getProperty(key));
@@ -48,9 +49,16 @@ public class Tribes implements ModInitializer {
         });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, access, env) -> dispatcher.register(
-            Commands.literal("tribes").executes(c -> {
+            Commands.literal("tribes")
+            .then(Commands.literal("attack").requires(src -> src.hasPermission(2)).executes(c -> {
+                // testing: skip the wait
                 ServerPlayer p = c.getSource().getPlayerOrException();
-                for (String tribe : new String[]{"zombie", "skeleton", "creeper"}) {
+                War.ACTIVE.getOrDefault(p.getUUID(), java.util.List.of()).forEach(w -> w.next = 0);
+                return 1;
+            }))
+            .executes(c -> {
+                ServerPlayer p = c.getSource().getPlayerOrException();
+                for (String tribe : NAMES) {
                     int g = grudge(tribe, p);
                     p.sendSystemMessage(Component.literal(tribe + ": " + mood(g) + " (" + g + ")"));
                 }
@@ -58,12 +66,28 @@ public class Tribes implements ModInitializer {
             })));
     }
 
+    static final String[] NAMES = {"zombie", "skeleton", "creeper", "spider", "golem", "wolf", "silverfish", "enderman", "witch", "pillager"};
+    static final EntityType<?>[][] KINDS = {
+        {EntityType.ZOMBIE, EntityType.HUSK, EntityType.DROWNED, EntityType.ZOMBIE_VILLAGER},
+        {EntityType.SKELETON, EntityType.STRAY, EntityType.BOGGED},
+        {EntityType.CREEPER}, {EntityType.SPIDER, EntityType.CAVE_SPIDER}, {EntityType.IRON_GOLEM},
+        {EntityType.WOLF}, {EntityType.SILVERFISH}, {EntityType.ENDERMAN}, {EntityType.WITCH}, {EntityType.PILLAGER}};
+
     static String tribe(Entity e) {
-        EntityType<?> t = e.getType();
-        if (t == EntityType.ZOMBIE || t == EntityType.HUSK || t == EntityType.DROWNED || t == EntityType.ZOMBIE_VILLAGER) return "zombie";
-        if (t == EntityType.SKELETON || t == EntityType.STRAY || t == EntityType.BOGGED) return "skeleton";
-        if (t == EntityType.CREEPER) return "creeper";
+        if (e instanceof TamableAnimal pet && pet.isTame()) return null;
+        for (int i = 0; i < KINDS.length; i++)
+            for (EntityType<?> t : KINDS[i]) if (e.getType() == t) return NAMES[i];
         return null;
+    }
+
+    static EntityType<?> soldier(String tribe) {
+        return KINDS[java.util.Arrays.asList(NAMES).indexOf(tribe)][0];
+    }
+
+    // Kills from spawners, drop towers, drowning or crowded pens are farming
+    static boolean farmed(LivingEntity e) {
+        return e.getTags().contains("tribe_farm")
+            || e.level().getEntitiesOfClass(Mob.class, e.getBoundingBox().inflate(1), m -> m.getType() == e.getType()).size() > 6;
     }
 
     static int grudge(String tribe, ServerPlayer p) {
@@ -74,51 +98,24 @@ public class Tribes implements ModInitializer {
 
     public static boolean mayAttack(Mob mob, ServerPlayer p) {
         String tribe = tribe(mob);
-        return tribe == null || grudge(tribe, p) >= 50 || mob.getLastHurtByMob() == p;
+        return tribe == null || mob.getTags().contains("tribe_war") || grudge(tribe, p) >= 50 || mob.getLastHurtByMob() == p;
     }
 
     static void remember(LivingEntity victim, Entity attacker, int points) {
         String tribe = tribe(victim);
-        if (tribe == null || !(attacker instanceof ServerPlayer p)) return;
+        if (tribe == null || !(attacker instanceof ServerPlayer p) || victim.getTags().contains("tribe_war") || farmed(victim)) return;
         // Hitting back at a mob that is already attacking you is self-defence
         if (victim instanceof Mob m && m.getTarget() == p) return;
         int old = grudge(tribe, p);
         int now = old + points;
         if (now >= 100) {
             now = 60;
-            raid(p, tribe);
+            War.declare(p, tribe);
         } else if (!mood(old).equals(mood(now))) {
             p.sendSystemMessage(Component.literal("The " + tribe + " tribe is now " + mood(now) + " with you."));
         }
         grudges.setProperty(tribe + "." + p.getUUID(), Integer.toString(now));
         save(p.getServer());
-    }
-
-    static void raid(ServerPlayer p, String tribe) {
-        ServerLevel level = p.serverLevel();
-        EntityType<? extends Mob> type = tribe.equals("zombie") ? EntityType.ZOMBIE
-            : tribe.equals("skeleton") ? EntityType.SKELETON : EntityType.CREEPER;
-        p.sendSystemMessage(Component.literal("RAGE! The " + tribe + " tribe sends a war party!"));
-        for (int i = 0; i < 8; i++) {
-            Mob mob = type.create(level);
-            if (mob == null) continue;
-            double angle = i * Math.PI / 4;
-            BlockPos pos = level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-                p.blockPosition().offset((int) (Math.cos(angle) * 16), 0, (int) (Math.sin(angle) * 16)));
-            mob.moveTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, 0, 0);
-            mob.finalizeSpawn(level, level.getCurrentDifficultyAt(pos), MobSpawnType.EVENT, null);
-            if (!tribe.equals("creeper")) mob.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.LEATHER_HELMET));
-            if (i == 0) {
-                mob.setCustomName(Component.literal(tribe + " chief"));
-                mob.setCustomNameVisible(true);
-                mob.getAttribute(Attributes.MAX_HEALTH).setBaseValue(60);
-                mob.setHealth(60);
-            }
-            level.addFreshEntity(mob);
-            // set after adding, with the grudge already high enough to allow it
-            grudges.setProperty(tribe + "." + p.getUUID(), "60");
-            mob.setTarget(p);
-        }
     }
 
     static Path file(MinecraftServer s) { return s.getWorldPath(LevelResource.ROOT).resolve("mobtribes.properties"); }
